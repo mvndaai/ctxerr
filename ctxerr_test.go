@@ -1255,3 +1255,115 @@ func TestStatusCodeValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestLoggingInterface(t *testing.T) {
+	ctx := context.Background()
+	base := ctxerr.NewHTTP(ctx, "base-code", "base action", http.StatusNotFound, "base")
+
+	tests := []struct {
+		name           string
+		err            error
+		wantStatusCode int
+		wantErrorCode  string
+		wantAction     string
+	}{
+		{
+			name:           "defaults",
+			err:            ctxerr.New(ctx, "", "msg"),
+			wantStatusCode: http.StatusInternalServerError,
+		},
+		{
+			name:           "code only",
+			err:            ctxerr.New(ctx, "only-code", "msg"),
+			wantStatusCode: http.StatusInternalServerError,
+			wantErrorCode:  "only-code",
+		},
+		{
+			name:           "http values",
+			err:            ctxerr.NewHTTP(ctx, "http-code", "do something", http.StatusBadRequest, "msg"),
+			wantStatusCode: http.StatusBadRequest,
+			wantErrorCode:  "http-code",
+			wantAction:     "do something",
+		},
+		{
+			name:           "set on context",
+			err:            ctxerr.New(ctxerr.SetAction(ctxerr.SetHTTPStatusCode(ctx, http.StatusConflict), "retry"), "ctx-code"),
+			wantStatusCode: http.StatusConflict,
+			wantErrorCode:  "ctx-code",
+			wantAction:     "retry",
+		},
+		{
+			name:           "status code from string",
+			err:            ctxerr.New(ctxerr.SetField(ctx, ctxerr.FieldKeyStatusCode, "418"), "str-code"),
+			wantStatusCode: http.StatusTeapot,
+			wantErrorCode:  "str-code",
+		},
+		{
+			name:           "invalid status code falls back",
+			err:            ctxerr.New(ctxerr.SetHTTPStatusCode(ctx, 42), "bad-status"),
+			wantStatusCode: http.StatusInternalServerError,
+			wantErrorCode:  "bad-status",
+		},
+		{
+			name:           "wrong type for string fields falls back",
+			err:            ctxerr.New(ctxerr.SetField(ctxerr.SetField(ctx, ctxerr.FieldKeyCode, 5), ctxerr.FieldKeyAction, 6), ""),
+			wantStatusCode: http.StatusInternalServerError,
+		},
+		{
+			name:           "wrapped by fmt.Errorf",
+			err:            fmt.Errorf("outer: %w", base),
+			wantStatusCode: http.StatusNotFound,
+			wantErrorCode:  "base-code",
+			wantAction:     "base action",
+		},
+		{
+			name:           "outermost ctxerr wins",
+			err:            ctxerr.WrapHTTP(ctx, base, "outer-code", "outer action", http.StatusForbidden, "outer"),
+			wantStatusCode: http.StatusForbidden,
+			wantErrorCode:  "outer-code",
+			wantAction:     "outer action",
+		},
+		{
+			name:           "wrap keeps fields from context",
+			err:            ctxerr.Wrap(ctxerr.SetHTTPStatusCode(ctx, http.StatusUnauthorized), errors.New("std"), "wrap-code"),
+			wantStatusCode: http.StatusUnauthorized,
+			wantErrorCode:  "wrap-code",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var l ctxerr.Logging
+			if !errors.As(tt.err, &l) {
+				t.Fatal("error did not implement ctxerr.Logging")
+			}
+			if got := l.StatusCode(); got != tt.wantStatusCode {
+				t.Errorf("StatusCode() = %d, want %d", got, tt.wantStatusCode)
+			}
+			if got := l.ErrorCode(); got != tt.wantErrorCode {
+				t.Errorf("ErrorCode() = %q, want %q", got, tt.wantErrorCode)
+			}
+			if got := l.Action(); got != tt.wantAction {
+				t.Errorf("Action() = %q, want %q", got, tt.wantAction)
+			}
+		})
+	}
+}
+
+func TestLoggingInterfaceNotImplemented(t *testing.T) {
+	var l ctxerr.Logging
+	if errors.As(errors.New("std"), &l) {
+		t.Error("standard error should not implement ctxerr.Logging")
+	}
+}
+
+func TestCtxErrImplementsLogging(t *testing.T) {
+	e, ok := ctxerr.As(ctxerr.NewHTTP(context.Background(), "code", "action", http.StatusAccepted))
+	if !ok {
+		t.Fatal("expected ctxerr")
+	}
+	var l ctxerr.Logging = e
+	if l.StatusCode() != http.StatusAccepted || l.ErrorCode() != "code" || l.Action() != "action" {
+		t.Errorf("unexpected values: %d %q %q", l.StatusCode(), l.ErrorCode(), l.Action())
+	}
+}

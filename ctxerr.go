@@ -91,6 +91,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -215,6 +216,7 @@ func (in *Instance) AddFieldsFunc(f func(error) map[string]any) {
 // CtxErr is the interface that should be checked in a errors.As function
 type CtxErr interface {
 	error
+	Logging
 	Unwrap() error
 	Is(error) bool
 	As(any) bool
@@ -222,6 +224,13 @@ type CtxErr interface {
 	Fields() map[string]any
 	Context() context.Context
 	WithContext(context.Context)
+}
+
+// Helpful interface to work with outside systems
+type Logging interface {
+	StatusCode() int
+	ErrorCode() string
+	Action() string
 }
 
 // New creates a new error
@@ -557,6 +566,19 @@ func (im *impl) Fields() map[string]any { return Fields(im.ctx) }
 
 // WithContext replaces the context of the error
 func (im *impl) WithContext(ctx context.Context) { im.ctx = ctx }
+
+func (im *impl) GetField[T comparable](key string, fallback T) T {
+	var zero T
+	if v, ok := im.Fields()[key].(T); ok && v != zero {
+		return v
+	}
+	return fallback
+}
+func (im *impl) StatusCode() int {
+	return im.GetField(FieldKeyStatusCode, http.StatusInternalServerError)
+}
+func (im *impl) ErrorCode() string { return im.GetField(FieldKeyCode, "") }
+func (im *impl) Action() string    { return im.GetField(FieldKeyAction, "") }
 
 // ** Helper Functions ** //
 
