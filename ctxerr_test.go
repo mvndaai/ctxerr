@@ -1317,11 +1317,45 @@ func TestLoggingInterface(t *testing.T) {
 			wantAction:     "base action",
 		},
 		{
-			name:           "outermost ctxerr wins",
+			name:           "innermost ctxerr wins",
 			err:            ctxerr.WrapHTTP(ctx, base, "outer-code", "outer action", http.StatusForbidden, "outer"),
+			wantStatusCode: http.StatusNotFound,
+			wantErrorCode:  "base-code",
+			wantAction:     "base action",
+		},
+		{
+			name:           "plain wrap finds child fields",
+			err:            ctxerr.Wrap(ctx, base, "outer-code", "outer"),
+			wantStatusCode: http.StatusNotFound,
+			wantErrorCode:  "base-code",
+			wantAction:     "base action",
+		},
+		{
+			name:           "multiple wrap layers find deepest fields",
+			err:            ctxerr.Wrap(ctx, fmt.Errorf("middle: %w", ctxerr.QuickWrap(ctx, base)), "top-code"),
+			wantStatusCode: http.StatusNotFound,
+			wantErrorCode:  "base-code",
+			wantAction:     "base action",
+		},
+		{
+			name:           "outer fields used when child does not set them",
+			err:            ctxerr.WrapHTTP(ctx, ctxerr.New(ctx, "child-code"), "", "outer action", http.StatusForbidden),
 			wantStatusCode: http.StatusForbidden,
-			wantErrorCode:  "outer-code",
+			wantErrorCode:  "child-code",
 			wantAction:     "outer action",
+		},
+		{
+			name:           "invalid child status does not hide outer status",
+			err:            ctxerr.WrapHTTP(ctx, ctxerr.New(ctxerr.SetHTTPStatusCode(ctx, 42), "child-code"), "", "", http.StatusForbidden),
+			wantStatusCode: http.StatusForbidden,
+			wantErrorCode:  "child-code",
+		},
+		{
+			name:           "child from errors.Join",
+			err:            ctxerr.Wrap(ctx, errors.Join(errors.New("std"), base), "outer-code"),
+			wantStatusCode: http.StatusNotFound,
+			wantErrorCode:  "base-code",
+			wantAction:     "base action",
 		},
 		{
 			name:           "wrap keeps fields from context",
@@ -1365,5 +1399,57 @@ func TestCtxErrImplementsLogging(t *testing.T) {
 	var l ctxerr.Logging = e
 	if l.StatusCode() != http.StatusAccepted || l.ErrorCode() != "code" || l.Action() != "action" {
 		t.Errorf("unexpected values: %d %q %q", l.StatusCode(), l.ErrorCode(), l.Action())
+	}
+}
+
+func TestLoggingInterfaceIgnoresInstanceSettings(t *testing.T) {
+	ctx := context.Background()
+
+	in := ctxerr.NewInstance()
+	in.FieldsAsSlice = append(in.FieldsAsSlice, ctxerr.FieldKeyCode, ctxerr.FieldKeyAction, ctxerr.FieldKeyStatusCode)
+	in.AddFieldsFunc(func(error) map[string]any {
+		return map[string]any{
+			ctxerr.FieldKeyStatusCode: http.StatusTeapot,
+			ctxerr.FieldKeyCode:       "from-fields-func",
+			ctxerr.FieldKeyAction:     "from-fields-func",
+		}
+	})
+
+	inner := in.NewHTTP(ctx, "inner-code", "inner action", http.StatusNotFound)
+	err := in.Wrap(ctx, inner, "outer-code")
+
+	// Sanity check: the instance settings do change AllFields for this instance
+	if _, ok := in.AllFields(err)[ctxerr.FieldKeyCode].([]any); !ok {
+		t.Fatal("expected instance AllFields to return code as a slice")
+	}
+
+	var l ctxerr.Logging
+	if !errors.As(err, &l) {
+		t.Fatal("error did not implement ctxerr.Logging")
+	}
+	if got := l.StatusCode(); got != http.StatusNotFound {
+		t.Errorf("StatusCode() = %d, want %d", got, http.StatusNotFound)
+	}
+	if got := l.ErrorCode(); got != "inner-code" {
+		t.Errorf("ErrorCode() = %q, want %q", got, "inner-code")
+	}
+	if got := l.Action(); got != "inner action" {
+		t.Errorf("Action() = %q, want %q", got, "inner action")
+	}
+}
+
+// Fields are merged before the type check, so a deeper value of the wrong type
+// hides a valid outer value and the fallback is returned.
+func TestLoggingInterfaceWrongTypeShadowsOuter(t *testing.T) {
+	ctx := context.Background()
+	inner := ctxerr.New(ctxerr.SetField(ctx, ctxerr.FieldKeyAction, 6), "inner-code")
+	err := ctxerr.Wrap(ctxerr.SetAction(ctx, "retry"), inner, "outer-code")
+
+	var l ctxerr.Logging
+	if !errors.As(err, &l) {
+		t.Fatal("error did not implement ctxerr.Logging")
+	}
+	if got := l.Action(); got != "" {
+		t.Errorf("Action() = %q, want fallback %q", got, "")
 	}
 }
