@@ -569,7 +569,7 @@ func (im *impl) WithContext(ctx context.Context) { im.ctx = ctx }
 
 func (im *impl) GetField[T comparable](key string, fallback T) T {
 	var zero T
-	if v, ok := im.Fields()[key].(T); ok && v != zero {
+	if v, ok := (Instance{}).AllFields(im)[key].(T); ok && v != zero {
 		return v
 	}
 	return fallback
